@@ -1,4 +1,4 @@
-# Golden Age Manager v8.2
+# Golden Age Manager v8.4
 # Renames Demon Race to Glind across the character/race systems.
 # Preserves legacy Demon aliases, DMZ 2.2 techniques and existing automation.
 import os
@@ -558,6 +558,10 @@ RACE_MAPPING = {
     "grey alien": "Grey Race",
     "gray alien": "Grey Race",
 
+    "konatsian": "Konatsians",
+    "konatsians": "Konatsians",
+    "konatsian race": "Konatsians",
+
     # Glind
     # "Demon" variants are retained as backwards-compatible aliases so old
     # Character Applications continue resolving correctly after the rename.
@@ -860,6 +864,35 @@ def find_forum_tag(
         if normalize_forum_tag(tag.name) == wanted:
             return tag
 
+    return None
+
+
+def race_tag_key(value: str):
+    """Normalize visible race tags without scanning unrelated text."""
+    return re.sub(r"[^a-z0-9]+", " ", normalize_forum_tag(value)).strip()
+
+
+def canonical_race_from_approved_tag(tag_name: str):
+    key = race_tag_key(tag_name)
+    if not key:
+        return None
+    for race, (label, _) in RACE_COUNT_LIMITS.items():
+        if key in (race_tag_key(race), race_tag_key(label)):
+            return race
+    if key in {"konatsian", "konatsian race", "konatsians race"}:
+        return "Konatsians"
+    matches = {race for alias, race in RACE_MAPPING.items()
+               if race_tag_key(alias) == key and race in RACE_COUNT_LIMITS}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def find_approved_character_race_tag(forum: discord.ForumChannel, race_name: str):
+    for tag in forum.available_tags:
+        if race_tag_key(tag.name) == race_tag_key(race_name):
+            return tag
+    for tag in forum.available_tags:
+        if canonical_race_from_approved_tag(tag.name) == race_name:
+            return tag
     return None
 
 
@@ -1433,6 +1466,9 @@ async def cleanup_departed_member_publications(
                 )
             continue
 
+        if channel.guild.id != guild.id:
+            continue
+
         threads = await collect_forum_threads(
             channel
         )
@@ -1453,13 +1489,16 @@ async def cleanup_departed_member_publications(
                 # on_member_remove already establishes that this user departed.
                 owner_is_departed = True
             else:
-                member = await get_guild_member(
-                    guild,
-                    owner_id
-                )
-                owner_is_departed = (
-                    member is None
-                )
+                if guild.get_member(owner_id) is not None:
+                    continue
+                try:
+                    await guild.fetch_member(owner_id)
+                    owner_is_departed = False
+                except discord.NotFound as error:
+                    owner_is_departed = error.code == 10007
+                except discord.HTTPException as error:
+                    print(f"⚠️ Departure cleanup skipped {owner_id}: {error}")
+                    continue
 
             if not owner_is_departed:
                 continue
@@ -1943,73 +1982,52 @@ async def audit_approved_character_registry():
     except (discord.Forbidden, discord.HTTPException) as error:
         print(f"⚠️ Race audit could not read all archived approved profiles: {error}")
 
-    accepted_by_race = {race: [] for race in RACE_COUNT_LIMITS}
-    for record in APPROVED_CHARACTER_RECORDS.values():
-        race = record.get("race")
-        name = record.get("thread_name") or record.get("name") or "Unknown"
-        if race in accepted_by_race:
-            accepted_by_race[race].append(name)
-
-    registry_by_race = {race: [] for race in RACE_COUNT_LIMITS}
+    profiles = {}
+    unreadable = False
     for thread in threads:
-        race_tag = None
-        for tag in thread.applied_tags:
-            for canonical_race in RACE_COUNT_LIMITS:
-                if normalize(tag.name) == normalize(canonical_race):
-                    race_tag = canonical_race
-                    break
-            if race_tag:
-                break
-
-        if race_tag is None:
-            continue
-
         starter = await get_starter_message(thread)
         if starter is None:
+            unreadable = True
             continue
-
-        # Count only bot-created approved profiles; manual/legacy posts such as
-        # Sarkala remain excluded from this comparison.
-        if client.user is None or starter.author.id != client.user.id:
-            continue
-
-        registry_by_race[race_tag].append(thread.name)
+        races = {canonical_race_from_approved_tag(tag.name) for tag in thread.applied_tags}
+        races.discard(None)
+        profiles[thread.id] = (thread, races, starter.author.id == client.user.id if client.user else False)
 
     print("🔎 Race registry audit:")
-    mismatch_found = False
-
-    for race in RACE_COUNT_LIMITS:
-        accepted_names = sorted(accepted_by_race[race], key=str.casefold)
-        registry_names = sorted(registry_by_race[race], key=str.casefold)
-        accepted_keys = {normalize(name): name for name in accepted_names}
-        registry_keys = {normalize(name): name for name in registry_names}
-
-        if len(accepted_names) != len(registry_names):
-            mismatch_found = True
-            display = RACE_COUNT_LIMITS[race][0]
-            print(
-                f"   ⚠️ {display}: Accepted apps={len(accepted_names)}, "
-                f"bot-managed approved profiles={len(registry_names)}"
-            )
-
-        for key, name in registry_keys.items():
-            if key not in accepted_keys:
-                mismatch_found = True
-                print(
-                    f"      🟠 Approved profile without current Accepted source: "
-                    f"[{RACE_COUNT_LIMITS[race][0]}] {name}"
-                )
-
-        for key, name in accepted_keys.items():
-            if key not in registry_keys:
-                mismatch_found = True
-                print(
-                    f"      🔴 Accepted application missing approved profile: "
-                    f"[{RACE_COUNT_LIMITS[race][0]}] {name}"
-                )
-
-    if not mismatch_found:
-        print("   ✅ Accepted applications and bot-managed approved profiles match.")
+    matched = set()
+    issues = 0
+    for source_id, record in APPROVED_CHARACTER_RECORDS.items():
+        race = record.get("race")
+        name = record.get("thread_name") or record.get("name") or "Unknown"
+        saved = PROCESSED_APPLICATIONS.get("character", {}).get(str(source_id), {})
+        destination_id = saved.get("destination_thread_id") if isinstance(saved, dict) else None
+        linked = profiles.get(int(destination_id)) if destination_id else None
+        if linked:
+            thread, races, managed = linked
+        else:
+            candidates = [p for p in profiles.values() if normalize(p[0].name) == normalize(name)]
+            if len(candidates) != 1:
+                issues += 1
+                state = "Ambiguous profiles" if candidates else "No matching profile found (check manually)"
+                print(f"   ⚠️ {state}: [{race}] {name} | source={source_id}")
+                continue
+            thread, races, managed = candidates[0]
+        if thread.id in matched:
+            issues += 1
+            print(f"   ⚠️ Shared profile match: [{race}] {name} | profile={thread.id}")
+            continue
+        matched.add(thread.id)
+        if races != {race}:
+            issues += 1
+            print(f"   ⚠️ Profile tag mismatch: {name} | expected={race} | found={sorted(races)} | profile={thread.id}")
+    for thread_id, (thread, races, managed) in profiles.items():
+        if managed and thread_id not in matched:
+            issues += 1
+            print(f"   🟠 Unmatched bot-managed profile: {thread.name} | profile={thread_id}")
+    if unreadable:
+        print("   ⚠️ Some profile messages were unreadable; audit may be incomplete.")
+    if not issues and not unreadable:
+        print("   ✅ Accepted applications and visible profiles match.")
 
 
 def get_race_counts(guild: discord.Guild):
@@ -2180,6 +2198,14 @@ async def update_race_count_message(reason: str = "automatic update"):
                     "record(s) because the player is no longer in the server."
                 )
             if role_mismatches:
+                for record in APPROVED_CHARACTER_RECORDS.values():
+                    race = record.get("race")
+                    member = channel.guild.get_member(int(record["user_id"]))
+                    if member is None or race not in RACE_COUNT_LIMITS:
+                        continue
+                    expected_id = CHARACTER_RACE_ROLE_IDS.get(race)
+                    if expected_id not in {role.id for role in member.roles}:
+                        print(f"   🏷️ Excluded: {record.get('name')} | race={race} | user={member.id} | expected role={expected_id}")
                 print(
                     f"🏷️ Excluded {role_mismatches} Accepted character "
                     "record(s) because the player no longer has the matching "
@@ -5295,11 +5321,16 @@ async def on_ready():
         print("👥 Active Race Count reconciliation enabled (v7.5).")
         print("🧬 Explicit Race/Species field priority fix enabled (v7.5).")
         print("🤖 Human/Android race disambiguation enabled (v7.5).")
-        print("🟠 Saiyan race cap set to 11 (v7.5).")
+        print(f"🟠 Saiyan race cap: {RACE_COUNT_LIMITS['Saiyan'][1]}.")
         print("🧠 Robust compact-field race parsing enabled (v7.5).")
         print("🎓 Active Mentor roster reconciliation enabled (v8.2).")
         print("🧹 Departed-member publication cleanup enabled (v8.2).")
-        print("👽 Grey Race + 🔥 Glind support enabled (v8.2).")
+        print("🏷️ Flexible race tags + registry diagnostics enabled (v8.4).")
+        for race in RACE_COUNT_LIMITS:
+            if race not in CHARACTER_RACE_ROLE_IDS:
+                print(f"⚠️ No role ID configured for {race}.")
+        if CHARACTER_RACE_ROLE_IDS.get("Grey Race") == CHARACTER_RACE_ROLE_IDS.get("Glind"):
+            print("⚠️ Grey Race and Glind share a configured role ID; verify in Discord.")
         print("🥋 DragonMineZ 2.2 Mentor Technique catalogue enabled (v8.2).")
         await sync_all_community_access()
         INITIAL_ACCESS_SYNC_DONE = True
@@ -7190,7 +7221,7 @@ async def handle_character_application(
         return
 
 
-    destination_tag = find_forum_tag(
+    destination_tag = find_approved_character_race_tag(
         approved_forum,
         race_tag_name
     )
@@ -7199,13 +7230,14 @@ async def handle_character_application(
     if destination_tag is None:
 
         print(
-            f"❌ Race tag '{race_tag_name}' "
-            f"does not exist in "
-            f"approved-characters."
+            f"❌ No compatible race tag for {race_tag_name!r} in approved-characters. "
+            f"Available: {[tag.name for tag in approved_forum.available_tags]}"
         )
 
         return
 
+
+    print(f"🏷️ Race tag resolved: {race_tag_name} -> {destination_tag.name}")
 
     print(
         f"🧬 Race detected: "
@@ -7389,6 +7421,18 @@ async def handle_character_application(
     # CREATE APPROVED CHARACTER
     # --------------------------------------------------------
 
+    # Do not create a second profile if an untracked one already exists.
+    try:
+        existing = {thread.id: thread for thread in approved_forum.threads}
+        async for thread in approved_forum.archived_threads(limit=None):
+            existing[thread.id] = thread
+    except discord.HTTPException as error:
+        print(f"⚠️ Character publication deferred: cannot verify existing profiles: {error}")
+        return
+    if any(normalize(thread.name) == normalize(after.name[:100]) for thread in existing.values()):
+        print(f"⚠️ Character publication deferred: matching profile title already exists: {after.name}. Staff review required.")
+        return
+
     try:
 
         result = (
@@ -7408,6 +7452,12 @@ async def handle_character_application(
         )
 
 
+        mark_application_processed(
+            "character",
+            after.id,
+            approved_thread.id
+        )
+
         APPROVED_CHARACTER_CACHE[
             member.id
         ] = race_tag_name
@@ -7421,11 +7471,7 @@ async def handle_character_application(
         )
 
 
-        mark_application_processed(
-            "character",
-            after.id,
-            approved_thread.id
-        )
+
 
 
         # Re-scan Accepted applications so the public counter is based on
