@@ -1,4 +1,4 @@
-# Golden Age Manager v8.4
+# Golden Age Manager v8.5
 # Renames Demon Race to Glind across the character/race systems.
 # Preserves legacy Demon aliases, DMZ 2.2 techniques and existing automation.
 import os
@@ -337,11 +337,15 @@ CHARACTER_RACE_ROLE_IDS = {
     "Tuffle": 1544872038534226021,
 
     # New playable races.
-    # Grey Race and Glind currently share the same Discord role ID as
-    # configured by Staff. Their Character Applications remain the source of
-    # truth that distinguishes which Race Count bucket they occupy.
-    "Grey Race": 1554845472072536144,
+    # Grey Race and Glind use separate Discord roles.
+    "Grey Race": 1554845364295569528,
     "Glind": 1554845472072536144,
+}
+
+# Stable tag IDs in #approved-characters (not Discord role IDs).
+CHARACTER_APPROVED_TAG_IDS = {
+    "Grey Race": 1554842871360659456,
+    "Glind": 1554844912749518848,
 }
 
 # Cache used for Discord access restoration.
@@ -872,7 +876,11 @@ def race_tag_key(value: str):
     return re.sub(r"[^a-z0-9]+", " ", normalize_forum_tag(value)).strip()
 
 
-def canonical_race_from_approved_tag(tag_name: str):
+def canonical_race_from_approved_tag(tag_name: str, tag_id: int | None = None):
+    if tag_id is not None:
+        for race, configured_id in CHARACTER_APPROVED_TAG_IDS.items():
+            if tag_id == configured_id:
+                return race
     key = race_tag_key(tag_name)
     if not key:
         return None
@@ -887,11 +895,16 @@ def canonical_race_from_approved_tag(tag_name: str):
 
 
 def find_approved_character_race_tag(forum: discord.ForumChannel, race_name: str):
+    preferred_id = CHARACTER_APPROVED_TAG_IDS.get(race_name)
+    if preferred_id is not None:
+        for tag in forum.available_tags:
+            if tag.id == preferred_id:
+                return tag
     for tag in forum.available_tags:
         if race_tag_key(tag.name) == race_tag_key(race_name):
             return tag
     for tag in forum.available_tags:
-        if canonical_race_from_approved_tag(tag.name) == race_name:
+        if canonical_race_from_approved_tag(tag.name, tag.id) == race_name:
             return tag
     return None
 
@@ -1989,7 +2002,7 @@ async def audit_approved_character_registry():
         if starter is None:
             unreadable = True
             continue
-        races = {canonical_race_from_approved_tag(tag.name) for tag in thread.applied_tags}
+        races = {canonical_race_from_approved_tag(tag.name, tag.id) for tag in thread.applied_tags}
         races.discard(None)
         profiles[thread.id] = (thread, races, starter.author.id == client.user.id if client.user else False)
 
@@ -5325,13 +5338,14 @@ async def on_ready():
         print("🧠 Robust compact-field race parsing enabled (v7.5).")
         print("🎓 Active Mentor roster reconciliation enabled (v8.2).")
         print("🧹 Departed-member publication cleanup enabled (v8.2).")
-        print("🏷️ Flexible race tags + registry diagnostics enabled (v8.4).")
+        print("🏷️ Flexible race tags + registry diagnostics enabled (v8.5).")
         for race in RACE_COUNT_LIMITS:
             if race not in CHARACTER_RACE_ROLE_IDS:
                 print(f"⚠️ No role ID configured for {race}.")
         if CHARACTER_RACE_ROLE_IDS.get("Grey Race") == CHARACTER_RACE_ROLE_IDS.get("Glind"):
             print("⚠️ Grey Race and Glind share a configured role ID; verify in Discord.")
         print("🥋 DragonMineZ 2.2 Mentor Technique catalogue enabled (v8.2).")
+        print("🏷️ Separate Grey Race / Glind role IDs and stable forum tag IDs enabled (v8.5).")
         await sync_all_community_access()
         INITIAL_ACCESS_SYNC_DONE = True
         print()
