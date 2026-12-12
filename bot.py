@@ -1,5 +1,5 @@
-# Golden Age Manager v8.5
-# Renames Demon Race to Glind across the character/race systems.
+# Golden Age Manager v8.6
+# Adds Konatsians role and stable approved-character tag support.
 # Preserves legacy Demon aliases, DMZ 2.2 techniques and existing automation.
 import os
 import re
@@ -337,15 +337,17 @@ CHARACTER_RACE_ROLE_IDS = {
     "Tuffle": 1544872038534226021,
 
     # New playable races.
-    # Grey Race and Glind use separate Discord roles.
+    # Grey Race, Glind and Konatsians use separate Discord roles.
     "Grey Race": 1554845364295569528,
     "Glind": 1554845472072536144,
+    "Konatsians": 1581261362221551656,
 }
 
 # Stable tag IDs in #approved-characters (not Discord role IDs).
 CHARACTER_APPROVED_TAG_IDS = {
     "Grey Race": 1554842871360659456,
     "Glind": 1554844912749518848,
+    "Konatsians": 1581261014224208024,
 }
 
 # Cache used for Discord access restoration.
@@ -565,6 +567,7 @@ RACE_MAPPING = {
     "konatsian": "Konatsians",
     "konatsians": "Konatsians",
     "konatsian race": "Konatsians",
+    "konatsians race": "Konatsians",
 
     # Glind
     # "Demon" variants are retained as backwards-compatible aliases so old
@@ -5338,14 +5341,19 @@ async def on_ready():
         print("🧠 Robust compact-field race parsing enabled (v7.5).")
         print("🎓 Active Mentor roster reconciliation enabled (v8.2).")
         print("🧹 Departed-member publication cleanup enabled (v8.2).")
-        print("🏷️ Flexible race tags + registry diagnostics enabled (v8.5).")
+        print("🏷️ Flexible race tags + registry diagnostics enabled (v8.6).")
         for race in RACE_COUNT_LIMITS:
             if race not in CHARACTER_RACE_ROLE_IDS:
                 print(f"⚠️ No role ID configured for {race}.")
-        if CHARACTER_RACE_ROLE_IDS.get("Grey Race") == CHARACTER_RACE_ROLE_IDS.get("Glind"):
-            print("⚠️ Grey Race and Glind share a configured role ID; verify in Discord.")
+        role_groups = {}
+        for race, role_id in CHARACTER_RACE_ROLE_IDS.items():
+            role_groups.setdefault(role_id, []).append(race)
+        for role_id, races in role_groups.items():
+            if len(races) > 1 and set(races) != {"Human", "Android"}:
+                print(f"⚠️ Shared race role ID {role_id}: {', '.join(races)}. Verify in Discord.")
         print("🥋 DragonMineZ 2.2 Mentor Technique catalogue enabled (v8.2).")
-        print("🏷️ Separate Grey Race / Glind role IDs and stable forum tag IDs enabled (v8.5).")
+        print("🏷️ Separate Grey Race / Glind / Konatsians role IDs and stable forum tag IDs enabled (v8.6).")
+        print(f"🏷️ Konatsians role and approved-character tag configured (v8.6, cap {RACE_COUNT_LIMITS['Konatsians'][1]}).")
         await sync_all_community_access()
         INITIAL_ACCESS_SYNC_DONE = True
         print()
@@ -7223,6 +7231,7 @@ async def handle_character_application(
                 "`Race: Tuffle`\n"
                 "`Race: Grey Race`\n"
                 "`Race: Glind`\n"
+                "`Race: Konatsians`\n"
                 "Mutants can use formats such as "
                 "`Race: Mutant Saiyan` or `Mutant: Yes`.\n\n"
                 "The application was **not "
